@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Map Dash Real</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root{--ink:#14212b;--muted:#647783;--green:#19a879;--blue:#2677d8}
+*{box-sizing:border-box}body{margin:0;background:#eef3f4;color:var(--ink);font-family:system-ui,-apple-system,Segoe UI,Arial}
+.app{width:min(100%,620px);margin:auto;min-height:100vh;display:flex;flex-direction:column;background:#f7f9fa}
+header{padding:14px 16px;display:flex;align-items:center;justify-content:space-between;background:white;border-bottom:1px solid #e1e8eb}
+.brand{font-weight:900;font-size:21px;letter-spacing:-.8px}.brand span{color:var(--green)}
+.pill{font-size:11px;background:#e8f7f1;color:#087b57;border-radius:30px;padding:6px 10px;font-weight:750}
+.search{padding:11px 14px;background:white;display:flex;gap:8px}
+.search input{min-width:0;flex:1;border:1px solid #d7e0e4;border-radius:12px;padding:12px;font-size:14px;outline:none}
+button{border:0;border-radius:12px;padding:11px 13px;font-weight:750;background:var(--green);color:white;font-size:13px}
+#map{height:min(59vh,570px);min-height:360px;width:100%;background:#dce6e2}
+.card{background:white;margin:10px 12px 0;border:1px solid #e1e8eb;border-radius:17px;padding:13px;box-shadow:0 3px 12px #14212b0b}
+.nav{display:flex;align-items:center;gap:12px}.turn{font-size:29px;width:42px;height:42px;display:grid;place-items:center;background:#e8f7f1;color:#087b57;border-radius:13px;font-weight:900}
+.navmain{flex:1;min-width:0}.navmain b{display:block;font-size:16px}.navmain small{color:var(--muted)}
+.stats{display:flex;gap:8px;margin-top:12px}.stat{flex:1;background:#f1f5f6;border-radius:11px;padding:9px}.stat small{display:block;color:var(--muted);font-size:10px}.stat b{font-size:15px}
+.actions{display:flex;gap:8px;margin:10px 12px 0}.actions button{flex:1;background:#233744}.actions button.alt{background:#e6eef0;color:#20343f}
+#status{font-size:12px;color:#526873;padding:10px 15px 14px;min-height:36px}
+.leaflet-control-attribution{font-size:9px!important}
+@media(max-width:380px){.search button{padding:10px}.stats{gap:5px}.stat{padding:7px}.stat b{font-size:13px}}
+</style>
+</head>
+<body>
+<div class="app">
+<header><div class="brand">MAP <span>DASH</span></div><div class="pill">REAL MAP MODE</div></header>
+<div class="search">
+<input id="destination" placeholder="Search a place or tap the map" autocomplete="off">
+<button id="searchBtn">Find</button>
+</div>
+<div id="map"></div>
+<div class="card">
+ <div class="nav"><div class="turn" id="turn">➤</div><div class="navmain"><b id="instruction">Choose a destination</b><small id="detail">Tap anywhere on the map to set your destination</small></div></div>
+ <div class="stats">
+  <div class="stat"><small>DISTANCE</small><b id="distance">—</b></div>
+  <div class="stat"><small>DRIVE TIME</small><b id="duration">—</b></div>
+  <div class="stat"><small>ROUTE</small><b id="routeType">—</b></div>
+ </div>
+</div>
+<div class="actions">
+<button id="locate">◎ My location</button>
+<button id="start" class="alt">Start trip</button>
+<button id="clear" class="alt">Clear</button>
+</div>
+<div id="status">Map data © OpenStreetMap contributors. Routing uses OSRM. Traffic indicators are simulated, not live.</div>
+</div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const map=L.map('map',{zoomControl:true}).setView([2.9935,101.7875],14); // Kajang area, approximate city centre
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'}).addTo(map);
+let userMarker=null,destMarker=null,routeLine=null,routeCoords=[],userPos=null,destPos=null,trip=false,simTimer=null,step=0;
+const trafficLayer=L.layerGroup().addTo(map);
+function say(t){$('status').textContent=t}
+function setUser(latlng,zoom=true){
+ userPos=latlng;
+ if(userMarker)map.removeLayer(userMarker);
+ userMarker=L.circleMarker(latlng,{radius:9,color:'#fff',weight:3,fillColor:'#2677d8',fillOpacity:1}).addTo(map).bindPopup('Your location');
+ if(zoom)map.setView(latlng,16);
+}
+function setDestination(latlng){
+ destPos=latlng;
+ if(destMarker)map.removeLayer(destMarker);
+ destMarker=L.marker(latlng,{icon:L.divIcon({className:'',html:'<div style="background:#159c65;color:white;border:3px solid white;border-radius:50% 50% 50% 0;width:30px;height:30px;transform:rotate(-45deg);box-shadow:0 2px 7px #0005;display:grid;place-items:center"><span style="transform:rotate(45deg);font-size:15px">★</span></div>',iconSize:[30,30],iconAnchor:[15,30]})}).addTo(map).bindPopup('Destination');
+ $('instruction').textContent='Destination selected';$('detail').textContent='Finding a drivable route…';
+ getRoute();
+}
+async function getRoute(){
+ if(!userPos||!destPos){say('Set your location and choose a destination to get directions.');return}
+ say('Finding a road route…');
+ const a=userPos,b=destPos;
+ const url=`https://router.project-osrm.org/route/v1/driving/${a.lng},${a.lat};${b.lng},${b.lat}?overview=full&geometries=geojson&steps=true`;
+ try{
+  const r=await fetch(url);if(!r.ok)throw Error('Routing service unavailable');
+  const data=await r.json();if(!data.routes?.length)throw Error('No driving route found');
+  const route=data.routes[0];routeCoords=route.geometry.coordinates.map(p=>[p[1],p[0]]);
+  if(routeLine)map.removeLayer(routeLine);
+  routeLine=L.polyline(routeCoords,{color:'#188e69',weight:7,opacity:.92,lineCap:'round'}).addTo(map);
+  map.fitBounds(routeLine.getBounds(),{padding:[35,35]});
+  $('distance').textContent=(route.distance/1000).toFixed(1)+' km';
+  $('duration').textContent=Math.max(1,Math.round(route.duration/60))+' min';
+  $('routeType').textContent='Fastest';
+  $('instruction').textContent='Route ready';
+  $('detail').textContent='Tap Start trip to follow the route';
+  say('Route found. The green line shows the suggested drive.');
+  drawTraffic();
+ }catch(e){$('instruction').textContent='Could not calculate route';$('detail').textContent='Try another destination or check your internet';say(e.message)}
+}
+function drawTraffic(){
+ trafficLayer.clearLayers();
+ // Clearly marked sample traffic points, not real traffic reports.
+ if(!routeCoords.length)return;
+ [0.28,0.55,0.78].forEach((f,i)=>{
+  const p=routeCoords[Math.floor((routeCoords.length-1)*f)];
+  L.circleMarker(p,{radius:7,color:'#fff',weight:2,fillColor:['#e4a12d','#df6b39','#e4a12d'][i],fillOpacity:1}).addTo(trafficLayer).bindPopup('Simulated traffic marker');
+ });
+}
+map.on('click',e=>setDestination(e.latlng));
+$('locate').onclick=()=>{
+ if(!navigator.geolocation){say('This browser does not support location.');return}
+ say('Waiting for location permission…');
+ navigator.geolocation.getCurrentPosition(pos=>{
+  setUser(L.latLng(pos.coords.latitude,pos.coords.longitude));
+  say('Location found. Tap the map to choose where to go.');
+  if(destPos)getRoute();
+ },err=>say('Could not access location. Allow location permission or tap a starting point on the map.'),{enableHighAccuracy:true,timeout:12000});
+};
+async function searchPlace(){
+ const q=$('destination').value.trim();if(!q)return;
+ say('Searching for '+q+'…');
+ try{
+  const r=await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&q='+encodeURIComponent(q+', Malaysia'));
+  const d=await r.json();if(!d.length)throw Error('Place not found. Try a nearby landmark.');
+  setDestination(L.latLng(+d[0].lat,+d[0].lon));
+ }catch(e){say(e.message)}
+}
+$('searchBtn').onclick=searchPlace;
+$('destination').addEventListener('keydown',e=>{if(e.key==='Enter')searchPlace()});
+$('clear').onclick=()=>{
+ if(routeLine)map.removeLayer(routeLine);if(destMarker)map.removeLayer(destMarker);
+ trafficLayer.clearLayers();routeLine=destMarker=null;destPos=null;routeCoords=[];trip=false;
+ $('distance').textContent='—';$('duration').textContent='—';$('routeType').textContent='—';
+ $('instruction').textContent='Choose a destination';$('detail').textContent='Tap anywhere on the map to set your destination';$('turn').textContent='➤';say('Route cleared.');
+ if(simTimer)clearInterval(simTimer);
+};
+$('start').onclick=()=>{
+ if(!routeCoords.length){say('Choose a destination first.');return}
+ trip=!trip;$('start').textContent=trip?'End trip':'Start trip';
+ if(trip){step=0;say('Trip started. Follow the green route.');simTimer=setInterval(()=>{
+  if(step>=routeCoords.length-1){clearInterval(simTimer);trip=false;$('start').textContent='Start trip';$('instruction').textContent='You have arrived';say('Destination reached!');return}
+  step+=Math.max(1,Math.floor(routeCoords.length/35));const p=routeCoords[Math.min(step,routeCoords.length-1)];
+  if(userMarker)userMarker.setLatLng(p);map.panTo(p,{animate:true,duration:.4});
+  const remain=routeCoords.length-step;$('instruction').textContent='Continue along the route';$('detail').textContent=remain+' route points remaining (demo simulation)';
+ },900)}else{clearInterval(simTimer);say('Trip paused.')}
+};
+// Ask for GPS as soon as the page opens. The browser displays its own permission prompt.
+function requestGpsOnOpen(){
+ if(!navigator.geolocation){
+  say('GPS is not available in this browser or page context. Try opening this page from a secure HTTPS website.');
+  return;
+ }
+ say('Requesting GPS permission… choose Allow when Samsung Internet asks.');
+ navigator.geolocation.getCurrentPosition(pos=>{
+  setUser(L.latLng(pos.coords.latitude,pos.coords.longitude));
+  say('GPS connected. Your blue dot shows your current location.');
+  if(destPos)getRoute();
+ },err=>{
+  if(err.code===1) say('Location permission was denied. Allow Location for this site in Samsung Internet settings, then reload.');
+  else if(err.code===2) say('Could not determine your location. Check that Location is turned on and try again.');
+  else say('GPS request timed out. Check Location is on, then press My location to try again.');
+ },{enableHighAccuracy:true,timeout:20000,maximumAge:0});
+}
+window.addEventListener('load',()=>setTimeout(requestGpsOnOpen,500));
+</script>
+</body></html>
